@@ -1,0 +1,51 @@
+* { box-sizing: border-box }
+:root { color-scheme: dark; --line: #273340; --muted: #a2b0c1; --mint: #64e5bb }
+body { margin: 0; background: #0b1119; color: #f1f5fa; font: 15px/1.5 "Segoe UI", system-ui, sans-serif }
+main { width: min(1130px, 93%); margin: 5vh auto }
+header, .brand, .toolbar, .actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+header, .toolbar { justify-content: space-between }
+h1, h2 { margin: 0; letter-spacing: -.03em; font-size: 21px }
+h1 { font-size: 26px; line-height: 1.2 }
+svg, #available, #notice { color: var(--mint) }
+small, footer, #endpoint, .detail { font-size: 13px; color: var(--muted) }
+#endpoint, strong { font-variant-numeric: tabular-nums }
+button, input, select { font: inherit; color: inherit; border: 1px solid #364556; background: #1b2735; border-radius: 8px; padding: 9px 14px }
+button { cursor: pointer; font-size: 14px; font-weight: 600 }
+button:hover { border-color: var(--mint); filter: brightness(1.12) }
+button:disabled { opacity: .55; cursor: progress }
+.primary { background: var(--mint); border-color: transparent; color: #092b25 }
+.metrics, .grid { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)) }
+.metrics { margin: 32px 0 22px; grid-template-columns: repeat(4, 1fr); font-size: 14px; color: var(--muted) }
+.metrics div, .panel, dialog { background: #121c28; border: 1px solid var(--line); border-radius: 14px }
+.metrics div, .toolbar, article { padding: 21px 24px }
+strong { display: block; font-size: 30px; color: white; margin-top: 5px; letter-spacing: -.03em }
+article { border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr 1.1fr 1.1fr auto; align-items: center; gap: 16px; overflow-wrap: anywhere }
+article b { display: block }
+article .actions, form .actions { justify-content: flex-end }
+.badge { display: inline-block; padding: 3px 9px; border-radius: 6px; background: #273442; color: #c0cbda; font-size: 13px; margin-bottom: 4px }
+.healthy { background: #153933; color: var(--mint) }
+.rate_limited, .stale { color: #ffcf77; background: #40331f }
+.unhealthy { background: #412831 }
+.unhealthy, .danger, [role=alert], .error { color: #ff9f9f }
+.empty { text-align: center; padding: 48px 20px; border-top: 1px solid var(--line); color: var(--muted) }
+footer { margin-top: 16px }
+dialog { width: min(94%, 520px); color: inherit; padding: 24px }
+dialog::backdrop { background: #020710bd }
+form, label { display: grid; gap: 15px }
+label { display: block; font-size: 14px; color: #c8d3df }
+input:not([type=checkbox]), select { width: 100%; margin-top: 5px; color: white }
+input { accent-color: var(--mint) }
+@media (max-width: 860px) {
+    .metrics, article { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+    .metrics div, .toolbar, article { padding: 16px }
+    .actions { gap: 8px }
+    button { padding: 9px 10px }
+}
+@media (max-width: 540px) {
+    main { margin: 24px auto }
+    .metrics { gap: 8px; font-size: 13px; margin: 20px 0 }
+    strong { font-size: 24px }
+    article, .grid { grid-template-columns: 1fr }
+    article .actions { justify-content: flex-start }
+    h2 { font-size: 18px }
+}

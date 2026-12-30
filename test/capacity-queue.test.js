@@ -63,3 +63,37 @@ test('cooldown longo responde cedo e não ocupa a fila curta', async () => {
     assert.ok(result.retryAfterMs > 64_000);
     assert.equal(queue.waiters.length, 0);
 });
+
+test('fila libera chamadas quando a última chave ocupada entra em cooldown longo', async () => {
+    const { pool, queue, request } = setup();
+    const active = pool.acquire().reservation;
+    const waiting = request();
+    active.finish({ status: 429 });
+    assert.equal((await waiting).reason, 'cooldown');
+    assert.equal(queue.waiters.length, 0);
+    assert.equal(pool.keys[0].stats.attempts, 1);
+});
+
+test('uma chave ocupada pode liberar antes de outra sair do cooldown', async () => {
+    const { pool, request } = setup();
+    const active = pool.acquire().reservation;
+    const second = normalizeKey({ id: 'b', key: 'fake-b' });
+    second.health.cooldownUntil = new Date(Date.now() + 800).toISOString();
+    pool.setKeys([...pool.keys, second]);
+    const waiting = request();
+    active.finish({ status: 200 });
+    const { reservation } = await waiting;
+    assert.equal(reservation.key.id, 'a');
+    reservation.finish({ status: 200 });
+});
+
+test('conclusão após exclusão não recria estado nem mantém a fila bloqueada', async () => {
+    const { pool, queue, request } = setup();
+    const active = pool.acquire().reservation;
+    const waiting = request();
+    pool.setKeys([]);
+    queue.wake();
+    assert.equal((await waiting).reason, 'capacity');
+    active.finish({ status: 200 });
+    assert.equal(pool.runtime.size, 0);
+});

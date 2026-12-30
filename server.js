@@ -17,6 +17,7 @@ function envInteger(name, fallback, minimum = 1, maximum = Number.MAX_SAFE_INTEG
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const KEYS_FILE = path.join(DATA_DIR, 'keys.json');
+const LISTEN_HOST = process.env.LISTEN_HOST || '127.0.0.1';
 const ADMIN_PORT = Number(process.env.ADMIN_PORT) || 88;
 const PROXY_PORT = Number(process.env.PROXY_PORT) || 11431;
 const UPSTREAM_ORIGIN = process.env.UPSTREAM_ORIGIN || 'https://integrate.api.nvidia.com';
@@ -33,22 +34,35 @@ function loadKeys() {
     if (!fs.existsSync(KEYS_FILE)) return [];
     try {
         const parsed = JSON.parse(fs.readFileSync(KEYS_FILE, 'utf8'));
-        if (!Array.isArray(parsed)) return [];
+        if (!Array.isArray(parsed) || parsed.some(item => !item || typeof item.key !== 'string' || !item.key.trim())) {
+            throw new Error();
+        }
         const normalized = parsed.map(normalizeKey).filter(item => item.key);
         return [...new Map(normalized.map(item => [item.key, item])).values()];
-    } catch (error) {
-        console.error('[Admin] Não foi possível carregar data/keys.json:', error.message);
-        return [];
+    } catch {
+        throw new Error('[Admin] Verifique o conteúdo e as permissões de keys.json. Inicialização interrompida para preservar o arquivo.');
     }
 }
 
 let keys = loadKeys();
 let saveTimer = null;
 
-function saveKeysNow() {
+function saveKeysNow(snapshot = keys) {
     const tempFile = `${KEYS_FILE}.tmp`;
-    fs.writeFileSync(tempFile, JSON.stringify(keys, null, 2));
+    fs.writeFileSync(tempFile, JSON.stringify(snapshot, null, 2), { mode: 0o600 });
     fs.renameSync(tempFile, KEYS_FILE);
+}
+
+function commitKeys(nextKeys, res) {
+    try { saveKeysNow(nextKeys); }
+    catch {
+        res.status(500).json({ error: 'Falha ao gravar keys.json. Nenhuma chave foi alterada.' });
+        return false;
+    }
+    keys = nextKeys;
+    pool.setKeys(keys);
+    capacityQueue.wake();
+    return true;
 }
 
 function scheduleSave() {
@@ -79,18 +93,20 @@ capacityQueue = new CapacityQueue(pool, () => proxyConfig);
 
 function maskKey(key) {
     if (!key) return '';
-    if (key.length <= 10) return `${key.slice(0, 2)}…${key.slice(-2)}`;
+    if (key.length <= 4) return '••••';
+    if (key.length <= 11) return `${key.slice(0, 2)}…${key.slice(-2)}`;
     return `${key.slice(0, 7)}…${key.slice(-4)}`;
 }
 
 function publicKey(key) {
-    const attempts = key.stats.attempts || 0;
+    const completed = key.stats.successes + key.stats.failures;
+    const timed = completed + key.stats.cancellations;
     return {
         id: key.id, name: key.name, role: key.role, maskedKey: maskKey(key.key), createdAt: key.createdAt,
         stats: {
             ...key.stats,
-            successRate: attempts ? Number(((key.stats.successes / attempts) * 100).toFixed(1)) : null,
-            averageLatencyMs: attempts ? Math.round(key.stats.totalLatencyMs / attempts) : null
+            successRate: completed ? Number(((key.stats.successes / completed) * 100).toFixed(1)) : null,
+            averageLatencyMs: timed ? Math.round(key.stats.totalLatencyMs / timed) : null
         },
         health: pool.getHealth(key)
     };
@@ -138,10 +154,6 @@ function isRetryableStatus(status) {
     return status === 401 || status === 403 || status === 408 || status === 429 || status >= 500;
 }
 
-async function readErrorBody(response) {
-    return (await response.text()).slice(0, 4_000);
-}
-
 function sendUnavailable(res, retryAfterMs, message = 'Nenhuma chave possui capacidade disponível agora.', extra = {}) {
     if (retryAfterMs) res.setHeader('Retry-After', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
     const error = { type: 'proxy_capacity_exhausted', scope: 'proxy', retryable: true };
@@ -156,8 +168,23 @@ function copyUpstreamHeaders(upstream, res) {
 
 function createAdminApp() {
     const app = express();
+    app.use((_req, res, next) => {
+        res.set('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+        next();
+    });
     app.use(express.json({ limit: '32kb' }));
     app.use(express.static(path.join(__dirname, 'public')));
+
+    app.get('/api/status', (_req, res) => {
+        const now = Date.now();
+        res.set('Cache-Control', 'no-store').json({
+            port: PROXY_PORT,
+            queued: capacityQueue.waiters.length,
+            queueLimit: proxyConfig.queueWaitMs ? proxyConfig.maxQueueLength : 0,
+            available: keys.filter(key => pool.availability(key, now).available).length,
+            keys: keys.map(publicKey)
+        });
+    });
 
     app.get('/api/config', (_req, res) => res.json(proxyConfig));
     app.post('/api/config', (req, res) => {
@@ -182,18 +209,14 @@ function createAdminApp() {
         }
         if (keys.some(item => item.key === keyValue)) return res.status(409).json({ error: 'Esta chave já está cadastrada.' });
         const newKey = normalizeKey({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, key: keyValue, role, name });
-        keys.push(newKey);
-        pool.setKeys(keys);
-        saveKeysNow();
+        if (!commitKeys([...keys, newKey], res)) return;
         return res.status(201).json(publicKey(newKey));
     });
 
     app.delete('/api/keys/:id', (req, res) => {
-        const previousLength = keys.length;
-        keys = keys.filter(key => key.id !== req.params.id);
-        if (keys.length === previousLength) return res.status(404).json({ error: 'Chave não encontrada.' });
-        pool.setKeys(keys);
-        saveKeysNow();
+        const remaining = keys.filter(key => key.id !== req.params.id);
+        if (remaining.length === keys.length) return res.status(404).json({ error: 'Chave não encontrada.' });
+        if (!commitKeys(remaining, res)) return;
         return res.json({ success: true });
     });
 
@@ -460,19 +483,16 @@ function createProxyApp() {
         }
         // Recompute from the whole pool: excluded keys may now be cooling down,
         // and local backoff can be longer than the upstream's Retry-After.
-        const now = Date.now();
-        const availability = keys.map(key => pool.availability(key, now, false, modelId));
-        if (availability.length && availability.every(item => !item.available)) {
-            shortestRetryAfter = Math.max(1, Math.min(...availability.map(item => item.retryAt)) - now);
-        }
+        const capacity = pool.capacity(new Set(), modelId);
+        if (capacity.reason !== 'capacity') shortestRetryAfter = capacity.retryAfterMs;
         return sendUnavailable(res, shortestRetryAfter, 'Todas as chaves elegíveis estão limitadas, ocupadas ou em recuperação.', { model: modelId, upstream_status: lastError?.status || null });
     });
     return app;
 }
 
 function start() {
-    const adminServer = createAdminApp().listen(ADMIN_PORT, () => console.log(`[Admin] Painel em http://localhost:${ADMIN_PORT}`));
-    const proxyServer = createProxyApp().listen(PROXY_PORT, () => console.log(`[Proxy] API em http://localhost:${PROXY_PORT}`));
+    const adminServer = createAdminApp().listen(ADMIN_PORT, LISTEN_HOST, () => console.log(`[Admin] Painel em http://${LISTEN_HOST}:${ADMIN_PORT}`));
+    const proxyServer = createProxyApp().listen(PROXY_PORT, LISTEN_HOST, () => console.log(`[Proxy] API em http://${LISTEN_HOST}:${PROXY_PORT}`));
     return { adminServer, proxyServer };
 }
 

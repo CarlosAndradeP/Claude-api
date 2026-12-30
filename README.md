@@ -28,15 +28,17 @@ O header `x-agent-type` mantém a afinidade:
 
 ## Estatísticas e saúde
 
-O painel em `http://localhost:88` mostra, por chave:
+O painel em `http://127.0.0.1:88` funciona sem CDNs. A cada 10 segundos, enquanto a aba está visível, consulta `GET /api/status` na porta administrativa. A consulta não consome cota. O resumo mostra chaves com capacidade imediata (sem considerar restrições específicas de modelo), chamadas em andamento, fila e taxa de sucesso global.
+
+Use **Adicionar chave** para cadastrar uma credencial e **Configurações** para editar os limites e modos. Clique em **Salvar** para aplicar as configurações. O painel mostra por chave:
 
 - tentativas, sucessos, falhas e ocorrências de rate limit;
-- taxa de sucesso, latência média e bytes de entrada/saída;
-- chamadas atualmente em voo e capacidade estimada pelo token bucket;
-- data do último uso, sucesso e erro;
+- taxa de sucesso entre tentativas concluídas sem cancelamento e latência média das tentativas encerradas, incluindo cancelamentos;
+- chamadas em andamento, restrições de modelo e horário previsto para o fim do bloqueio;
+- data da última inferência autenticada bem-sucedida;
 - estado `Saudável`, `Falhando`, `Cooldown`, `Inativa` ou `Não testada`.
 
-Toda inferência autenticada atualiza a saúde passivamente. O botão de coração executa um check individual em `POST /v1/chat/completions`, com `max_tokens: 1` e o modelo configurado no painel (`HEALTHCHECK_MODEL` define o valor inicial). Esse check **consome cota**. O catálogo público `/v1/models` não comprova que uma chave é válida e não marca mais uma chave como saudável.
+O botão **Verificar** executa uma inferência individual em `POST /v1/chat/completions`, com `max_tokens: 1` e o modelo configurado no painel (`HEALTHCHECK_MODEL` define o valor inicial). Essa verificação **consome cota**. O catálogo público `/v1/models` não comprova que uma chave é válida.
 
 Checks usam o mesmo limite local, não rodam simultaneamente para a mesma chave e podem reabilitar uma chave isolada por autenticação. Eles respeitam cooldowns ativos. Erros `400`/`404` contam como falhas da requisição, sem invalidar a chave para outros modelos. O painel distingue a última inferência autenticada e mostra quantos modelos têm restrição temporária.
 
@@ -72,6 +74,7 @@ Os limites podem ser alterados no painel. Variáveis de ambiente definem os valo
 
 | Variável | Padrão | Descrição |
 |---|---:|---|
+| `LISTEN_HOST` | `127.0.0.1` | Interface das duas portas no Node. A imagem usa `0.0.0.0` internamente e o Compose publica apenas no loopback do host. |
 | `REQUESTS_PER_MINUTE` | `38` | Limite local por chave |
 | `KEY_BURST` | `3` | Capacidade imediata por chave |
 | `MAX_CONCURRENT_PER_KEY` | `2` | Chamadas simultâneas por chave |
@@ -146,6 +149,8 @@ node --import tsx scripts/verify-proxy-integration.ts ../Claude-api
 O script valida streaming, chamada de ferramenta, devolução do resultado ao modelo e propagação de interrupções usando o SDK do Web Agent e este proxy. Usa chaves fictícias, dados temporários e upstream local, sem consumir cota da NVIDIA.
 
 ## Segurança operacional
+
+Cadastros e exclusões só entram em vigor após a gravação. Se o arquivo de chaves existir e não puder ser lido ou tiver JSON inválido, a inicialização será interrompida. Preserve uma cópia, confira as permissões e restaure uma versão válida antes de reiniciar.
 
 - `data/keys.json` contém segredos: mantenha-o fora do Git e faça backup seguro.
 - Não publique a porta 88 na internet; o painel é administrativo e não possui login embutido.

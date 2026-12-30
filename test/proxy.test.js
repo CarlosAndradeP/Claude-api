@@ -117,6 +117,50 @@ function request(signal, model = 'test/model', headers = {}) {
     return fetch(base, { method: 'POST', headers: { 'content-type': 'application/json', 'x-agent-type': 'main', ...headers }, body: JSON.stringify({ model, stream: true }), signal });
 }
 
+test('status mostra ocupação sem expor segredo ou penalizar chamadas abertas e canceladas', async () => {
+    reset('success');
+    pool.acquire('main').reservation.finish({ status: 200, durationMs: 80 });
+    pool.acquire('main').reservation.finish({ cancelled: true, durationMs: 20 });
+    const active = pool.acquire('main').reservation;
+    try {
+        const response = await fetch(new URL('/api/status', adminBase));
+        const status = await response.json();
+        assert.equal(response.headers.get('cache-control'), 'no-store');
+        assert.equal(status.queued, 0);
+        assert.equal(status.available, 1);
+        assert.equal(status.keys[0].health.inFlight, 1);
+        assert.equal(status.keys[0].stats.successRate, 100);
+        assert.equal(status.keys[0].stats.averageLatencyMs, 50);
+        assert.ok(!JSON.stringify(status).includes('test-a'));
+        assert.equal(requests.length, 0);
+    } finally { active.finish({ status: 200 }); }
+});
+
+test('falha de gravação preserva cadastro e reservas em memória e arquivo', async () => {
+    reset('success');
+    const file = path.join(directory, 'keys.json');
+    const before = fs.readFileSync(file, 'utf8');
+    const original = pool.keys;
+    const active = pool.acquire('main').reservation;
+    fs.mkdirSync(file + '.tmp');
+    try {
+        const add = await fetch(new URL('/api/keys', adminBase), {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ name: 'C', key: 'test-c', role: 'all' })
+        });
+        assert.equal(add.status, 500);
+        const remove = await fetch(new URL('/api/keys/a', adminBase), { method: 'DELETE' });
+        assert.equal(remove.status, 500);
+        assert.equal(pool.keys, original);
+        assert.deepEqual(pool.keys.map(key => key.id), ['a', 'b']);
+        assert.equal(pool.getHealth(original[0]).inFlight, 1);
+        assert.equal(fs.readFileSync(file, 'utf8'), before);
+    } finally {
+        fs.rmdirSync(file + '.tmp');
+        active.finish({ status: 200 });
+    }
+});
+
 test('fallback troca a chave e encaminha o stream completo', async () => {
     reset('fallback');
     const response = await request();
